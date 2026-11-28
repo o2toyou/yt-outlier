@@ -83,7 +83,7 @@ details li{margin:4px 0}
         <li>できたキーの「API の制限」で YouTube Data API v3 を選ぶ。「ウェブサイトの制限」に <code>https://o2toyou.github.io/*</code> を入れて保存すると、ほかのサイトでは使えなくなって安全です</li>
         <li>キーをこのページに貼る</li>
       </ol>
-      <p class="note">無料枠は1日 10,000 単位。検索1回で 100 単位を使います。既定の設定（関連語8つ・並べ方2つ）で1回の検索は約 1,800 単位、1日に5回ほど回せます。上限を超えると翌日（太平洋時間の0時）に戻ります。お金はかかりません。</p>
+      <p class="note">YouTube の検索は<b>1日100回まで</b>（キーを作ったプロジェクトごと）です。この道具は1回「探す」と、キーワードと関連語を1語ずつ検索します。既定の設定（関連語4つ・再生数順）なら1回で5回、1日に20回ほど使えます。上限に達すると、日本時間の午後5時（米国の夏時間の間は午後4時）に戻ります。お金はかかりません。</p>
     </details>
     <div class="row" style="margin-top:12px">
       <label for="ytkey">YouTube Data API キー（必須）
@@ -107,15 +107,15 @@ details li{margin:4px 0}
       </label>
     </div>
     <div class="row" style="margin-top:10px">
-      <label for="related">関連語の数<input id="related" type="number" min="0" max="15" value="8"></label>
+      <label for="related">関連語の数<input id="related" type="number" min="0" max="15" value="4"></label>
       <label for="months">直近何か月<input id="months" type="number" min="1" max="60" value="12"></label>
       <label for="minsubs">登録者の下限<input id="minsubs" type="number" min="0" value="100"></label>
       <label for="maxsubs">登録者の上限<input id="maxsubs" type="number" min="100" value="100000"></label>
       <label for="minviews">再生の下限<input id="minviews" type="number" min="0" value="3000"></label>
       <label for="order">並べ方
         <select id="order">
-          <option value="viewCount,relevance" selected>再生数順＋関連度順</option>
-          <option value="viewCount">再生数順のみ（単位を半分に）</option>
+          <option value="viewCount" selected>再生数順</option>
+          <option value="viewCount,relevance">再生数順＋関連度順（検索回数が2倍）</option>
           <option value="relevance">関連度順のみ</option>
         </select>
       </label>
@@ -160,7 +160,7 @@ details li{margin:4px 0}
   function updateCost(){
     const words = 1 + (+$("related").value || 0) + $("also").value.split(",").filter(w => w.trim()).length;
     const orders = $("order").value.split(",").length;
-    $("cost").textContent = `YouTube API の消費の目安：約 ${(words * orders * 100 + 20).toLocaleString()} 単位（1日 10,000）`;
+    $("cost").textContent = `この設定で YouTube の検索を ${words * orders} 回使います（1日100回まで）`;
   }
   ["related","also","order"].forEach(id => $(id).addEventListener("input", updateCost)); updateCost();
 
@@ -196,7 +196,10 @@ details li{margin:4px 0}
       r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams({...params, key}));
       j = await r.json().catch(() => ({}));
       const reason = j.error?.errors?.[0]?.reason || "";
-      if (r.ok || !(r.status === 429 || RATE.has(reason)) || attempt >= 5) break;
+      // 「1日の検索回数の上限」も rateLimitExceeded で返る。待っても戻らないので、やり直さない（2026-11-28 先生の実行で判明）
+      const daily = /per day/i.test(j.error?.message || "") || /PerDay/.test(JSON.stringify(j.error?.details || ""));
+      if (daily){ const e = new Error("今日の YouTube の検索回数の上限（1日100回）に達しました。日本時間の午後5時（米国の夏時間の間は午後4時）を過ぎると戻ります。関連語の数を減らすと、1回に使う検索の回数が減ります。"); e.daily = true; throw e; }
+      if (r.ok || !(r.status === 429 || RATE.has(reason)) || attempt >= 3) break;
       const wait = 2000 * 2 ** attempt;
       status(`YouTube が混み合っているので、${wait / 1000}秒待ってやり直します…`);
       await sleep(wait);
@@ -279,7 +282,7 @@ details li{margin:4px 0}
             r = await yt("search", {part:"id", q:w, type:"video", order, maxResults:50, publishedAfter:after, regionCode:"JP", relevanceLanguage:"ja"}, ykey);
           } catch (err){
             // 送りすぎで止まったら、そこまでに集めた分で続ける（何も集まっていなければエラーにする）
-            if (err.rate && hits.size){ cut = `（YouTube が混み合ったため、${words.length}語のうち${i - 1}語までで検索を止めました）`; break searching; }
+            if ((err.rate || err.daily) && hits.size){ cut = err.daily ? `（今日の検索回数の上限に達したため、${words.length}語のうち${i - 1}語までの結果です）` : `（YouTube が混み合ったため、${words.length}語のうち${i - 1}語までで検索を止めました）`; break searching; }
             throw err;
           }
           for (const it of r.items || []){ const id = it.id.videoId; if (!hits.has(id)) hits.set(id, new Set()); hits.get(id).add(w); }
