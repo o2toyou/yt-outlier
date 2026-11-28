@@ -186,18 +186,33 @@ details li{margin:4px 0}
     return words;
   }
 
+  const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+  const RATE = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
+  // 短い間に送りすぎると 429 rateLimitExceeded が返る（2026-11-28 先生の実行で発生）。
+  // 待ってやり直す：2・4・8・16・32秒。それでも通らなければ err.rate=true で投げる
   async function yt(path, params, key){
-    const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams({...params, key}));
-    const j = await r.json().catch(() => ({}));
+    let r, j;
+    for (let attempt = 0; ; attempt++){
+      r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams({...params, key}));
+      j = await r.json().catch(() => ({}));
+      const reason = j.error?.errors?.[0]?.reason || "";
+      if (r.ok || !(r.status === 429 || RATE.has(reason)) || attempt >= 5) break;
+      const wait = 2000 * 2 ** attempt;
+      status(`YouTube が混み合っているので、${wait / 1000}秒待ってやり直します…`);
+      await sleep(wait);
+    }
     if (!r.ok){
       const reason = j.error?.errors?.[0]?.reason || "";
       const msg = {
-        quotaExceeded: "今日の YouTube API の上限に達しました。翌日（太平洋時間の0時）に戻ります。関連語の数を減らすと単位が減ります。",
+        rateLimitExceeded: "YouTube に短い間に送りすぎました。数分おいてから、もう一度「探す」を押してください。",
+        userRateLimitExceeded: "YouTube に短い間に送りすぎました。数分おいてから、もう一度「探す」を押してください。",
+        quotaExceeded: "今日の YouTube API の上限に達しました。日本時間の午後5時（米国の夏時間の間は午後4時）を過ぎると戻ります。関連語の数を減らすと単位が減ります。",
         keyInvalid: "YouTube の API キーが正しくありません。貼り間違いがないか確かめてください。",
         accessNotConfigured: "このキーのプロジェクトで YouTube Data API v3 が有効になっていません。「はじめに」の3を見てください。",
         forbidden: "このキーでは YouTube Data API が使えません。キーの「API の制限」を確かめてください。",
       }[reason] || `YouTube API のエラー（${r.status} ${reason || j.error?.message || ""}）`;
-      throw new Error(msg);
+      const err = new Error(msg); err.rate = r.status === 429 || RATE.has(reason);
+      throw err;
     }
     return j;
   }
@@ -253,13 +268,22 @@ details li{margin:4px 0}
       status("関連語を集めています…");
       const words = await expand(keyword, +$("related").value || 0, also);
       const hits = new Map();
-      let i = 0;
+      let i = 0, cut = "";
+      searching:
       for (const w of words){
         i++;
         for (const order of orders){
           status(`YouTube を検索しています（${i}/${words.length}）：${w}`);
-          const r = await yt("search", {part:"id", q:w, type:"video", order, maxResults:50, publishedAfter:after, regionCode:"JP", relevanceLanguage:"ja"}, ykey);
+          let r;
+          try {
+            r = await yt("search", {part:"id", q:w, type:"video", order, maxResults:50, publishedAfter:after, regionCode:"JP", relevanceLanguage:"ja"}, ykey);
+          } catch (err){
+            // 送りすぎで止まったら、そこまでに集めた分で続ける（何も集まっていなければエラーにする）
+            if (err.rate && hits.size){ cut = `（YouTube が混み合ったため、${words.length}語のうち${i - 1}語までで検索を止めました）`; break searching; }
+            throw err;
+          }
           for (const it of r.items || []){ const id = it.id.videoId; if (!hits.has(id)) hits.set(id, new Set()); hits.get(id).add(w); }
+          await sleep(1200);  // 検索の間を空ける（429 を避ける）
         }
       }
       status(`候補 ${hits.size} 本の再生数と登録者数を調べています…`);
@@ -296,7 +320,7 @@ details li{margin:4px 0}
       rows = rows.slice(0, 60);
       lastRows = rows; lastKeyword = keyword;
       render(rows, words, dropped);
-      status(`できました。${rows.length} 本。` + (ckey ? `テーマから外れた ${dropped} 本を除外。` : "Claude API キーを入れると、テーマから外れた動画も外せます。") + note, !!note);
+      status(`できました。${rows.length} 本。` + (ckey ? `テーマから外れた ${dropped} 本を除外。` : "Claude API キーを入れると、テーマから外れた動画も外せます。") + note + cut, !!(note || cut));
     } catch (err){
       status(err.message, true);
     } finally {
