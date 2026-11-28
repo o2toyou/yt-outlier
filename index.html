@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>YouTube アウトライヤー検索</title>
+<!--
+  登録者数のわりに再生の多い YouTube 動画を探すページ（1ファイル）。
+  使う人が自分の YouTube Data API キーを入れて使う。キーはその人のブラウザの中に保存され、YouTube と Anthropic のほかには送らない。
+  Claude API キーは任意。入れた人は Claude Haiku 5.5 でテーマから外れた動画を外せる。
+  2026-11-27 作成。Python 版（先生用）は同じフォルダの yt_outliers.py。
+-->
+<style>
+:root{
+  /* 方眼の作業台。結果は16:9のカードを並べる */
+  --bg:#f5f4ef; --panel:#ffffff; --ink:#1d2433; --sub:#5f6675; --line:#dfddd4;
+  --accent:#b8322a; --accent-ink:#ffffff; --chip:#eef0f4; --warn:#8a5a00; --warn-bg:#fff4d6;
+  --font:"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#15171c; --panel:#1f232b; --ink:#e8e9ec; --sub:#a2a8b3; --line:#30353f;
+  --accent:#ff7b6e; --accent-ink:#1a0d0b; --chip:#2a2f39; --warn:#ffd27a; --warn-bg:#3a2f12; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#15171c; --panel:#1f232b; --ink:#e8e9ec; --sub:#a2a8b3; --line:#30353f;
+  --accent:#ff7b6e; --accent-ink:#1a0d0b; --chip:#2a2f39; --warn:#ffd27a; --warn-bg:#3a2f12; color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.6}
+.wrap{max-width:1180px;margin:0 auto;padding-block:20px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:24px;margin:0 0 4px;text-wrap:balance}
+.lead{color:var(--sub);margin:0 0 18px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px}
+.row>label{flex:1 1 220px;min-width:0}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--sub)}
+input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%}
+input:focus,select:focus,button:focus,summary:focus{outline:2px solid var(--accent);outline-offset:2px}
+.big input{font-size:18px;padding:10px 12px}
+button{font:inherit;border:0;border-radius:6px;padding:10px 18px;cursor:pointer;background:var(--accent);color:var(--accent-ink);font-weight:700}
+button.ghost{background:var(--chip);color:var(--ink);font-weight:400}
+button:disabled{opacity:.5;cursor:default}
+details summary{cursor:pointer;font-weight:600}
+details ol{padding-left:20px;margin:8px 0 0}
+details li{margin:4px 0}
+.note{font-size:12px;color:var(--sub)}
+.check{flex-direction:row;align-items:center;gap:6px;color:var(--ink)}
+.check input{width:auto}
+#status{white-space:pre-wrap;font-size:13px;color:var(--sub);min-height:1.6em}
+.err{background:var(--warn-bg);color:var(--warn);border-radius:6px;padding:8px 10px}
+.words{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.words span{background:var(--chip);border-radius:999px;padding:2px 10px;font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;color:inherit;text-decoration:none;display:flex;flex-direction:column;min-width:0}
+.card:hover{border-color:var(--accent)}
+.thumb{position:relative;aspect-ratio:16/9;max-width:100%;background:#000}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.tag{position:absolute;background:rgba(0,0,0,.75);color:#fff;font-size:12px;padding:2px 6px;border-radius:4px}
+.tag.dur{right:6px;bottom:6px}.tag.rank{left:6px;top:6px}
+.body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.ratio{color:var(--accent);font-weight:800;font-size:22px;font-variant-numeric:tabular-nums}
+.ad{font-size:11px;font-weight:400;color:var(--sub);border:1px solid var(--line);border-radius:4px;padding:1px 6px;margin-left:8px;vertical-align:middle}
+.title{font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+.ch{color:var(--sub);font-size:13px}
+.nums{font-size:13px;font-variant-numeric:tabular-nums}
+.kw{color:var(--sub);font-size:11px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:6px 0 12px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>YouTube アウトライヤー検索</h1>
+  <p class="lead">登録者数のわりに再生の多い動画を、キーワードとその関連語で探します。倍率＝再生数÷登録者数。</p>
+
+  <section class="panel">
+    <details id="setup">
+      <summary>はじめに：YouTube の API キーを用意する（無料・5分）</summary>
+      <ol>
+        <li><a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> を開き、自分の Google アカウントで入る</li>
+        <li>上の「プロジェクトを選択」から「新しいプロジェクト」を作る（名前は何でもよい）</li>
+        <li>「API とサービス」→「ライブラリ」で <b>YouTube Data API v3</b> を検索し、「有効にする」</li>
+        <li>「API とサービス」→「認証情報」→「認証情報を作成」→「API キー」</li>
+        <li>できたキーの「API の制限」で YouTube Data API v3 を選ぶ。「ウェブサイトの制限」に <code>https://o2toyou.github.io/*</code> を入れて保存すると、ほかのサイトでは使えなくなって安全です</li>
+        <li>キーをこのページに貼る</li>
+      </ol>
+      <p class="note">無料枠は1日 10,000 単位。検索1回で 100 単位を使います。既定の設定（関連語8つ・並べ方2つ）で1回の検索は約 1,800 単位、1日に5回ほど回せます。上限を超えると翌日（太平洋時間の0時）に戻ります。お金はかかりません。</p>
+    </details>
+    <div class="row" style="margin-top:12px">
+      <label for="ytkey">YouTube Data API キー（必須）
+        <input id="ytkey" type="password" autocomplete="off" placeholder="AIza…">
+      </label>
+      <label for="clkey">Claude API キー（任意：テーマから外れた動画を外す）
+        <input id="clkey" type="password" autocomplete="off" placeholder="sk-ant-…">
+      </label>
+    </div>
+    <label class="check" for="remember" style="margin-top:8px"><input id="remember" type="checkbox" checked> このブラウザにキーを覚えておく</label>
+    <p class="note">キーはこのブラウザの中に保存され、YouTube と Anthropic のほかには送りません。API の使用量は、キーの持ち主に付きます。</p>
+  </section>
+
+  <form class="panel" id="form">
+    <div class="row">
+      <label for="kw" class="big" style="flex:3 1 320px">キーワード
+        <input id="kw" required value="眠れない 呼吸">
+      </label>
+      <label for="also" style="flex:2 1 220px">自分で足す語（カンマ区切り）
+        <input id="also" placeholder="中途覚醒, 寝つき">
+      </label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label for="related">関連語の数<input id="related" type="number" min="0" max="15" value="8"></label>
+      <label for="months">直近何か月<input id="months" type="number" min="1" max="60" value="12"></label>
+      <label for="minsubs">登録者の下限<input id="minsubs" type="number" min="0" value="100"></label>
+      <label for="maxsubs">登録者の上限<input id="maxsubs" type="number" min="100" value="100000"></label>
+      <label for="minviews">再生の下限<input id="minviews" type="number" min="0" value="3000"></label>
+      <label for="order">並べ方
+        <select id="order">
+          <option value="viewCount,relevance" selected>再生数順＋関連度順</option>
+          <option value="viewCount">再生数順のみ（単位を半分に）</option>
+          <option value="relevance">関連度順のみ</option>
+        </select>
+      </label>
+    </div>
+    <div class="row" style="margin-top:10px;align-items:center">
+      <label class="check" for="noshorts"><input id="noshorts" type="checkbox"> 3分以下（ショート）を除く</label>
+      <span class="note" id="cost"></span>
+      <span style="flex:1"></span>
+      <button id="go" type="submit">探す</button>
+    </div>
+    <div id="status" aria-live="polite"></div>
+  </form>
+
+  <section id="out" hidden>
+    <div class="bar">
+      <div>
+        <b id="summary"></b>
+        <div class="words" id="words"></div>
+      </div>
+      <button class="ghost" id="csv" type="button">CSV で保存</button>
+    </div>
+    <div class="grid" id="grid"></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k){ try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+    set(k,v){ try { v ? localStorage.setItem(k,v) : localStorage.removeItem(k); } catch {} },
+  };
+  $("ytkey").value = store.get("yto_ytkey");
+  $("clkey").value = store.get("yto_clkey");
+  if (!$("ytkey").value) $("setup").open = true;
+
+  // 分野が違うので外す YouTube の分類（映画・車・音楽・ペット・スポーツ・旅行・ゲーム・お笑い・映画系）
+  const SKIP = new Set(["1","2","10","15","17","19","20","23","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44"]);
+  const man = (n) => n == null ? "非公開" : n >= 10000 ? (n/10000).toFixed(1) + "万" : n.toLocaleString("ja-JP");
+  const status = (t, isErr) => { const s = $("status"); s.textContent = t; s.className = isErr ? "err" : ""; };
+
+  function updateCost(){
+    const words = 1 + (+$("related").value || 0) + $("also").value.split(",").filter(w => w.trim()).length;
+    const orders = $("order").value.split(",").length;
+    $("cost").textContent = `YouTube API の消費の目安：約 ${(words * orders * 100 + 20).toLocaleString()} 単位（1日 10,000）`;
+  }
+  ["related","also","order"].forEach(id => $(id).addEventListener("input", updateCost)); updateCost();
+
+  // 検索候補（JSONP。ブラウザから直接取れる）
+  let jp = 0;
+  function suggest(q){
+    return new Promise((resolve) => {
+      const cb = "__yto_cb" + (++jp); const s = document.createElement("script");
+      const t = setTimeout(() => { cleanup(); resolve([]); }, 8000);
+      function cleanup(){ clearTimeout(t); delete window[cb]; s.remove(); }
+      window[cb] = (d) => { cleanup(); resolve((d && d[1] || []).map(x => Array.isArray(x) ? x[0] : x)); };
+      s.src = "https://suggestqueries.google.com/complete/search?" + new URLSearchParams({client:"youtube", ds:"yt", hl:"ja", oe:"utf-8", q, callback:cb});
+      s.onerror = () => { cleanup(); resolve([]); };
+      document.head.appendChild(s);
+    });
+  }
+  async function expand(keyword, n, also){
+    const words = [keyword, ...also];
+    let pool = await suggest(keyword);
+    for (const tok of keyword.split(/\s+/)) if (tok && tok !== keyword) pool = pool.concat(await suggest(tok));
+    const seen = new Set(words.map(w => w.replace(/\s/g,"")));
+    for (const s of pool){ const k = s.replace(/\s/g,""); if (!seen.has(k) && words.length < 1 + also.length + n){ words.push(s); seen.add(k); } }
+    return words;
+  }
+
+  async function yt(path, params, key){
+    const r = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams({...params, key}));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok){
+      const reason = j.error?.errors?.[0]?.reason || "";
+      const msg = {
+        quotaExceeded: "今日の YouTube API の上限に達しました。翌日（太平洋時間の0時）に戻ります。関連語の数を減らすと単位が減ります。",
+        keyInvalid: "YouTube の API キーが正しくありません。貼り間違いがないか確かめてください。",
+        accessNotConfigured: "このキーのプロジェクトで YouTube Data API v3 が有効になっていません。「はじめに」の3を見てください。",
+        forbidden: "このキーでは YouTube Data API が使えません。キーの「API の制限」を確かめてください。",
+      }[reason] || `YouTube API のエラー（${r.status} ${reason || j.error?.message || ""}）`;
+      throw new Error(msg);
+    }
+    return j;
+  }
+  const chunks = (xs, n = 50) => { const o = []; for (let i = 0; i < xs.length; i += n) o.push(xs.slice(i, i + n)); return o; };
+  const isoDur = (s) => { const m = /P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(s || ""); if (!m) return 0; const [d,h,mi,se] = m.slice(1).map(x => +x || 0); return d*86400 + h*3600 + mi*60 + se; };
+  const fmtDur = (sec) => { const h = Math.floor(sec/3600), m = Math.floor(sec%3600/60), s = sec%60; return h ? `${h}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}` : `${m}:${String(s).padStart(2,"0")}`; };
+
+  // Claude Haiku 5.5 でテーマとの関係を判定（任意。使う人の Claude API キー）
+  async function claudeFilter(rows, keyword, key){
+    const lines = rows.map(r => `${r.id}\t${r.title}\t${r.channel}\t${r.desc.slice(0,80).replace(/\s+/g," ")}`).join("\n");
+    const system = "あなたは YouTube 動画の仕分け係です。テーマの悩みを持つ人が見る可能性のある動画は残します。"
+      + "心と体の調子、セルフケア、呼吸、睡眠、不安、自律神経、ツボ、体操、習慣、心理の話、睡眠用の朗読や BGM など、隣の領域も広く残します。"
+      + "外すのは、テーマとはっきり関係のない動画に限ります（歌手の曲、アニメ、歴史、動物、芸能、ニュース、ゲーム、スポーツの試合）。迷ったら残します。"
+      + "出力は JSON の配列（残す id の文字列）のみ。説明は書かない。";
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": key,
+        "anthropic-version": "2026-10-21",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+      body: JSON.stringify({
+        model: "claude-haiku-5-5",
+        max_tokens: 4000,
+        output_config: { effort: "low" },
+        system,
+        messages: [{ role: "user", content: `テーマ: ${keyword}\n\n動画（id\\t題名\\tチャンネル\\t概要欄の頭）:\n${lines}` }],
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(r.status === 401 ? "Claude の API キーが正しくありません。" : `Claude API のエラー（${r.status} ${j.error?.message || ""}）`);
+    if (j.stop_reason === "refusal") throw new Error("Claude が判定を断りました。");
+    const text = (j.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+    const keep = new Set(JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)));
+    return rows.filter(r => keep.has(r.id));
+  }
+
+  let lastRows = [], lastKeyword = "";
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const ykey = $("ytkey").value.trim(), ckey = $("clkey").value.trim();
+    if (!ykey){ status("YouTube Data API キーを入れてください。「はじめに」に作り方があります。", true); $("setup").open = true; return; }
+    if ($("remember").checked){ store.set("yto_ytkey", ykey); store.set("yto_clkey", ckey); } else { store.set("yto_ytkey",""); store.set("yto_clkey",""); }
+    const keyword = $("kw").value.trim();
+    const also = $("also").value.split(/[,、]/).map(w => w.trim()).filter(Boolean);
+    const orders = $("order").value.split(",");
+    const months = +$("months").value || 12, minSubs = +$("minsubs").value || 0, maxSubs = +$("maxsubs").value || 100000, minViews = +$("minviews").value || 0;
+    const after = new Date(Date.now() - months * 30 * 86400000).toISOString().replace(/\.\d+Z$/, "Z");
+    $("go").disabled = true;
+    try {
+      status("関連語を集めています…");
+      const words = await expand(keyword, +$("related").value || 0, also);
+      const hits = new Map();
+      let i = 0;
+      for (const w of words){
+        i++;
+        for (const order of orders){
+          status(`YouTube を検索しています（${i}/${words.length}）：${w}`);
+          const r = await yt("search", {part:"id", q:w, type:"video", order, maxResults:50, publishedAfter:after, regionCode:"JP", relevanceLanguage:"ja"}, ykey);
+          for (const it of r.items || []){ const id = it.id.videoId; if (!hits.has(id)) hits.set(id, new Set()); hits.get(id).add(w); }
+        }
+      }
+      status(`候補 ${hits.size} 本の再生数と登録者数を調べています…`);
+      const videos = new Map();
+      for (const ids of chunks([...hits.keys()])){
+        const r = await yt("videos", {part:"snippet,statistics,contentDetails", id: ids.join(",")}, ykey);
+        for (const it of r.items || []) videos.set(it.id, it);
+      }
+      const subs = new Map();
+      for (const ids of chunks([...new Set([...videos.values()].map(v => v.snippet.channelId))])){
+        const r = await yt("channels", {part:"statistics", id: ids.join(",")}, ykey);
+        for (const it of r.items || []){ const st = it.statistics || {}; subs.set(it.id, st.hiddenSubscriberCount ? null : +(st.subscriberCount || 0)); }
+      }
+      let rows = [];
+      for (const [id, v] of videos){
+        const sn = v.snippet, views = +(v.statistics?.viewCount || 0), s = subs.get(sn.channelId);
+        const sec = isoDur(v.contentDetails?.duration), days = Math.max(1, Math.floor((Date.now() - new Date(sn.publishedAt)) / 86400000));
+        if (s == null || s > maxSubs || s < minSubs || views < minViews) continue;
+        if (SKIP.has(sn.categoryId)) continue;
+        if ($("noshorts").checked && sec <= 180) continue;
+        const th = sn.thumbnails || {};
+        rows.push({ id, ratio: views / Math.max(s,1), views, subs: s, days, perDay: views / days, sec, title: sn.title, channel: sn.channelTitle,
+          desc: sn.description || "", published: sn.publishedAt.slice(0,10), url: `https://www.youtube.com/watch?v=${id}`,
+          thumb: (th.medium || th.high || th.default || {}).url || "", queries: [...hits.get(id)], ad: s < 1000 && views >= 100000 });
+      }
+      rows.sort((a,b) => b.ratio - a.ratio);
+      rows = rows.slice(0, 120);
+      let dropped = 0, note = "";
+      if (ckey && rows.length){
+        status(`テーマとの関係を Claude Haiku 5.5 で判定しています（${rows.length} 本）…`);
+        try { const kept = await claudeFilter(rows, keyword, ckey); dropped = rows.length - kept.length; rows = kept; }
+        catch (err){ note = `（${err.message} 判定せずに全件を表示しています）`; }
+      }
+      rows = rows.slice(0, 60);
+      lastRows = rows; lastKeyword = keyword;
+      render(rows, words, dropped);
+      status(`できました。${rows.length} 本。` + (ckey ? `テーマから外れた ${dropped} 本を除外。` : "Claude API キーを入れると、テーマから外れた動画も外せます。") + note, !!note);
+    } catch (err){
+      status(err.message, true);
+    } finally {
+      $("go").disabled = false;
+    }
+  });
+
+  function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function render(rows, words, dropped){
+    $("out").hidden = false;
+    $("summary").textContent = `「${lastKeyword}」 ${rows.length} 本（倍率の高い順）`;
+    const w = $("words"); w.replaceChildren(...words.map(x => el("span", "", x)));
+    const g = $("grid"); g.replaceChildren();
+    if (!rows.length){ g.append(el("p", "", "条件に合う動画はありませんでした。登録者の上限を上げるか、期間を延ばしてください。")); return; }
+    rows.forEach((r, i) => {
+      const a = el("a", "card"); a.href = r.url; a.target = "_blank"; a.rel = "noopener";
+      const t = el("div", "thumb"); const img = el("img"); img.loading = "lazy"; img.alt = ""; if (r.thumb.startsWith("https://")) img.src = r.thumb;
+      t.append(img, el("span", "tag dur", r.sec <= 180 ? "ショート" : fmtDur(r.sec)), el("span", "tag rank", String(i + 1)));
+      const b = el("div", "body");
+      const ratio = el("div", "ratio", `×${r.ratio.toFixed(1)}`); if (r.ad) ratio.append(el("span", "ad", "広告で回った可能性"));
+      b.append(ratio, el("div", "title", r.title), el("div", "ch", r.channel),
+        el("div", "nums", `再生 ${man(r.views)}　登録者 ${man(r.subs)}　${r.days}日前　1日あたり ${man(Math.round(r.perDay))}`),
+        el("div", "kw", "見つかった語：" + r.queries.join("、")));
+      a.append(t, b); g.append(a);
+    });
+  }
+
+  $("csv").addEventListener("click", () => {
+    const head = ["順位","倍率","再生数","登録者数","公開日","経過日数","1日あたり再生","長さ(秒)","題名","チャンネル","URL","見つかった語","広告の可能性"];
+    const q = (v) => `"${String(v).replace(/"/g,'""')}"`;
+    const lines = [head.map(q).join(",")].concat(lastRows.map((r,i) => [i+1, r.ratio.toFixed(2), r.views, r.subs, r.published, r.days, Math.round(r.perDay), r.sec, r.title, r.channel, r.url, r.queries.join("、"), r.ad ? "あり" : ""].map(q).join(",")));
+    const blob = new Blob(["﻿" + lines.join("\n")], {type: "text/csv"});
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = `アウトライヤー_${lastKeyword.replace(/[\\/:*?"<>|\s]+/g,"_")}.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+})();
+</script>
+</body>
+</html>
